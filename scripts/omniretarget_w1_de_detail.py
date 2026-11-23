@@ -658,7 +658,7 @@ def _measure_unit(payload: dict) -> dict:
                 expected_identity=_expected_identity(
                     reg, selection, row, clip.condition, manifest_row, project,
                     payload["registration_sha256"], checkpoint_identities=checkpoint_identities),
-                deadline=deadline)
+                deadline=deadline, collect_pair_details=detail)
             verification, recomputed = measured["verification"], measured["row"]
             problems = list(verification.get("problems", []))
             problems.extend(raw.compare_w1_de_row_metrics(row, recomputed))

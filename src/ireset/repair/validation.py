@@ -18,6 +18,7 @@ configs/eval/protocol.yaml (the yaml is the locked source for experiments).
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from dataclasses import dataclass, field
 
@@ -140,6 +141,9 @@ class ValidationReport:
     #: True when max_subdivisions capped the subdivision below what
     #: max_substep_motion_m would require (reported, never silently passed)
     subdivision_capped: bool = False
+    #: Optional per-collision-family evidence; only populated for the
+    #: bimanual counterfactual audit, leaving the default validator path lean.
+    penetration_details: dict = field(default_factory=dict)
     #: passed / rejected_nonfinite / rejected_degenerate_quaternion /
     #: rejected_tolerance
     status: str = "passed"
@@ -186,7 +190,8 @@ class IndependentValidator:
 
     # -- core ----------------------------------------------------------------
 
-    def validate(self, scene_qpos: np.ndarray, exclude: tuple[str, ...] = ()) -> ValidationReport:
+    def validate(self, scene_qpos: np.ndarray, exclude: tuple[str, ...] = (), *,
+                 collect_pair_details: bool = False) -> ValidationReport:
         """Validate a scene trajectory.
 
         ``exclude`` names collision-pair kinds to skip (e.g. ``box_ground``:
@@ -225,7 +230,8 @@ class IndependentValidator:
         self._exclude = set(exclude)
         checks["joint_limits"] = self._check_joint_limits(q)
         checks["velocities"] = self._check_velocities(q)
-        pen_worst, pen_where, max_interval, capped, pen_first = self._check_penetration(q)
+        pen_worst, pen_where, max_interval, capped, pen_first, pen_details = (
+            self._check_penetration(q, collect_pair_details=collect_pair_details))
         checks["penetration"] = CheckResult(
             pen_worst <= cfg.penetration_tolerance_m, pen_worst,
             cfg.penetration_tolerance_m, pen_where,
@@ -233,7 +239,8 @@ class IndependentValidator:
         )
         report = ValidationReport(
             passed=False, checks=checks, max_check_interval_m=max_interval,
-            subdivision_capped=capped, status="rejected_tolerance",
+            subdivision_capped=capped, penetration_details=pen_details,
+            status="rejected_tolerance",
         )
 
         schedule = self._infer_robot_schedule(q)
@@ -339,7 +346,8 @@ class IndependentValidator:
         pb = cb + _BOX_CORNERS @ Rb.T
         return max(motion, float(np.linalg.norm(pb - pa, axis=-1).max()))
 
-    def _check_penetration(self, q: np.ndarray) -> tuple[float, str, float, bool, int | None]:
+    def _check_penetration(self, q: np.ndarray, *, collect_pair_details: bool = False
+                           ) -> tuple[float, str, float, bool, int | None, dict]:
         """Max penetration over all pairs at keyframes + adaptive subdivisions.
 
         Each frame pair is subdivided so that the max site motion between
@@ -362,15 +370,42 @@ class IndependentValidator:
         capped = False
         first_fail: int | None = None
 
-        def probe(qp: np.ndarray, tag: str, frame_idx: int) -> float:
+        def pair_name(ga: int, gb: int, kind: str) -> str:
+            na = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, ga) or str(ga)
+            nb = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, gb) or str(gb)
+            return f"{kind}:{na}|{nb}"
+
+        by_kind: dict[str, dict] = {}
+        pair_hashers: dict[str, object] = {}
+        keyframe_violations: list[dict] = []
+
+        def probe(qp: np.ndarray, tag: str, frame_idx: int,
+                  keyframe_index: int | None = None) -> float:
             nonlocal worst, where, first_fail
             d.qpos = qp
             mujoco.mj_forward(self.model, d)
             local = 0.0
-            for ga, gb, _kind in pairs:
-                if _kind in getattr(self, "_exclude", ()):
+            for ga, gb, kind in pairs:
+                if kind in getattr(self, "_exclude", ()):
                     continue
                 dist = mujoco.mj_geomDistance(self.model, d, ga, gb, 1.0, self._fromto)
+                depth = max(0.0, -float(dist))
+                if collect_pair_details:
+                    name = pair_name(ga, gb, kind)
+                    family = by_kind.setdefault(kind, {"max_adaptive_m": 0.0,
+                                                        "worst_pair": None,
+                                                        "worst_state": None})
+                    if depth > family["max_adaptive_m"]:
+                        family.update(max_adaptive_m=depth, worst_pair=name,
+                                      worst_state=tag)
+                    if keyframe_index is not None:
+                        h = pair_hashers.setdefault(name, hashlib.sha256())
+                        h.update(np.asarray([dist], dtype=np.float64).tobytes())
+                        if depth > cfg.penetration_tolerance_m:
+                            keyframe_violations.append({
+                                "frame": keyframe_index, "pair": name, "kind": kind,
+                                "penetration_m": depth,
+                            })
                 if dist < 0:
                     local = max(local, -dist)
             if local > worst:
@@ -380,7 +415,7 @@ class IndependentValidator:
             return local
 
         for t in range(q.shape[0]):
-            probe(q[t], f"t={t}", t)
+            probe(q[t], f"t={t}", t, keyframe_index=t)
         if cfg.check_interpolated_states:
             for t in range(q.shape[0] - 1):
                 motion = self._frame_motion_m(q[t], q[t + 1])
@@ -392,7 +427,15 @@ class IndependentValidator:
                 max_interval = max(max_interval, interval)
                 if interval > cfg.max_substep_motion_m:
                     capped = True
-        return worst, where, max_interval, capped, first_fail
+        details = {}
+        if collect_pair_details:
+            details = {
+                "by_kind": by_kind,
+                "keyframe_pair_distance_sha256": {
+                    key: value.hexdigest() for key, value in sorted(pair_hashers.items())},
+                "keyframe_violations": keyframe_violations,
+            }
+        return worst, where, max_interval, capped, first_fail, details
 
     def _interpolate(self, qa: np.ndarray, qb: np.ndarray, s: float) -> np.ndarray:
         from scipy.spatial.transform import Rotation as Rot, Slerp

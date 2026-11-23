@@ -899,6 +899,7 @@ def _w1_de_report_metrics(report) -> dict:
             "max_check_interval_m": _w1_de_json(report.max_check_interval_m),
             "subdivision_capped": bool(report.subdivision_capped),
             "first_failure_frame": min(first) if first else None,
+            "penetration_details": _w1_de_json(getattr(report, "penetration_details", {})),
             "excluded_pair_kinds": list(W1_DE_EXCLUDE)}
 
 
@@ -1053,6 +1054,9 @@ def w1_de_row_metrics(demo, scene, cond, teacher_scene, teacher_kpts_w,
             "task": task, "robot_strict": strict,
             "penetration": {"max_m": _w1_de_json(pen_check.worst) if pen_check else None,
                             "keyframe_violation_ratio": float((pen_valid > PENETRATION_TOL_M).mean()),
+                            "keyframe_violation_frames": np.flatnonzero(
+                                pen_valid > PENETRATION_TOL_M).tolist(),
+                            "details": _w1_de_json(getattr(rep, "penetration_details", {})),
                             "protocol": "validator_adaptive_slerp (ratio: keyframes only)"},
             "box_ground": box_ground, "feet": feet, "hands": hands, "both": both,
             "contact_f1": f1, "measurements_status": "measured", "measurement_gaps": gaps,
@@ -1373,7 +1377,8 @@ def _w1_de_window_rejection(arrays: dict, metadata: dict, T: int) -> tuple[bool,
 
 def recompute_w1_de_product(path, row: dict, registration: dict, clip, validator, replayer, *,
                              project_root: Path = ROOT, expected_identity: dict | None = None,
-                             deadline: float | None = None) -> dict:
+                             deadline: float | None = None,
+                             collect_pair_details: bool = False) -> dict:
     """Closure replay: metrics/flags come from NPZ and frozen inputs, not row claims."""
     from ireset.data.schema import RobotTrajectory
 
@@ -1426,7 +1431,9 @@ def recompute_w1_de_product(path, row: dict, registration: dict, clip, validator
         return out
     _w1_de_deadline(deadline, "before_validator")
     validator._cache = {}  # invalidate previous row even when this call pre-gates
-    rep = validator.validate(scene, exclude=tuple(registration["evaluation"]["exclude"]))
+    rep = validator.validate(
+        scene, exclude=tuple(registration["evaluation"]["exclude"]),
+        collect_pair_details=collect_pair_details)
     out["report"] = rep
     _w1_de_deadline(deadline, "after_validator")
     if rep.schedule is None:

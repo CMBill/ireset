@@ -10,7 +10,7 @@
 - **2026-11-20 六窗真实诊断收口**：D6 1000 更新、101 批 probe/606 窗行；F 端点逐位重放、阶段和外层实际返回覆盖均通过。整链至最后见证同步回读 1638.648367 s ≤ 登记 1642.608866 s ≤ 4200 s。详见[逐窗裁决及返回证据](verification/omniretarget_w1_d6_joint_fit_result.md)。
 - **2026-11-19 六窗授权前复核**：补齐 §6.3 的逐构造/转移/加载和终点证据硬门；双身份绑定与未签草案已独立回读。定向回归共 235 项通过，见[授权前记录](verification/omniretarget_w1_d6_joint_fit_preauthorization.md)。
 - **2026-11-19 六窗外层计时修复**：父进程覆盖启动前起点、实际退出和清理、定额日志、最后同步与回读；缺见证或迟返仅判 `incomplete`。新增 48 项、R6/适配回归 34 项、I6 回归 90 项通过，见[修复验收记录](verification/omniretarget_w1_d6_joint_fit_outer.md)。
-- **2026-11-19 六窗 R6**：只读核对六个训练首窗、55/55 历史迁移证明、原 `train24` 根统计、资产和 T6 运行时。实际退出、清理及最终同步回读独立核验，3.958656 s ≤ 登记 8.307731 s ≤ 120 s。R6 尝试已消费；真实链仍须新的 §8.3 一次性明确授权，范围仅 `['D6','F']`。
+- **2026-11-19 六窗 R6**：只读核对六个训练首窗、55/55 历史迁移证明、原 `train24` 根统计、资产和 T6 运行时。实际退出、清理及最终同步回读独立核验，3.958656 s ≤ 登记 8.307731 s ≤ 120 s。R6 尝试已消费；其“真实链仍须新的 §8.3 一次性明确授权”是当时的执行前状态，随后 D6→F 已按新授权执行一次并收口，见上方结果记录。已消费的 R6、D6→F 和 step0 packet/root 均不得复用或重试。
 - **2026-11-19 六窗 I6 修复及复阅**：初版六项问题及复阅发现的文件同步迟返问题均已修复，90 项 I6 测试通过。两条独立 CPU 链每条 4 次原生更新、5 次整批 probe、30 条窗行，F 两端逐位重放、实际返回及末次存档覆盖均经只读复核。正控 `fit_pass`（6/6），负控四项宏平均达标但一窗未过，裁决为 `fit_insufficient`（5/6）。详见[I6 验证记录](verification/omniretarget_w1_d6_joint_fit_i6.md)。
 - **2026-11-19 单窗LR工程复阅修复**：优化器钩子导致LR取样不实、实际观察器退出/存档覆盖、前缀收据写后截止、工件写前空间门四项已修复。定向73＋旧拟合80＋准入/N0/N1 91项通过；真实 B 的 `single_window_pass` 保留，旧材料/授权不复用，见[修复记录](verification/omniretarget_w1_d1_lr_review_hardening.md)。未重跑真实阶段或追加D6。
 - **2026-11-18 新授权真实链验收与保存曲线分析**：`attempt_002` worker/监督器均 exit0，外层 `candidate_complete`/problems=[]，F `fit_insufficient`；根旋转 0.023780910989rad、FK 0.016761962649m 未过门。新旧 101/101 probe NPZ 逐字节相同，无四门同时通过的 probe；278 保护文件零漂移。见验证记录 §34、方案 §44。后续先冻结单因素优化/目标诊断方案，学习率日程仅为候选，不自动启动新训练。
@@ -52,15 +52,19 @@
 
 ## 下一步的范围
 
-**已执行范围均已结束：**六窗 D6→F 的唯一授权与共享梯度 step0 的唯一授权均已消费。保留 `fit_insufficient` 和 `attribution_insufficient` 结果；不重跑 R6/D6/F 或 step0 诊断，不自动追加训练或其他真实实验。
+**待审方案**：[W1 裸输出的双手接触为何未能持续？](plans/omniretarget_w1_bimanual_contact_plan.md) 已核对封存的 val6 逐帧曲线，提议在同一预测上只换入教师双臂，逐段检验有效接触的连续时间、区间认证与整段质量。新研究范围和预算待批。
 
-六窗归档复盘已按 v0.3 完成，组级调权判据未满足。任何新真实数值诊断须另立范围、预算并取得明确授权。[逐窗误差复盘报告](verification/omniretarget_w1_d6_window_error_review.md)
+方案的 fail-closed 协议实现与 13 项纯合成测试已完成；真实轨迹、模型/FK、worker dispatch 仍未启动，待 packet 独立复核和一次性授权。
 
-共享梯度 step0 真实诊断已完成一次，独立复核为 `attribution_insufficient`；它不支持因素归因，不能外推为训练拟合、泛化或生产资格。授权已消费，后续真实数值诊断须另立范围与预算并取得明确授权。[固定六窗共享梯度诊断预注册草案](plans/omniretarget_w1_d6_shared_gradient_prereg_draft.md) · [I/C 验证记录](verification/omniretarget_w1_d6_shared_gradient_i_c.md) · [准入/监督记录](verification/omniretarget_w1_d6_shared_gradient_admission.md)
+**已执行范围均已结束：**六窗 D6→F 与共享梯度 step0 的单次授权均已消费。保留 `fit_insufficient` 和 `attribution_insufficient` 结果；不重跑 R6/D6/F 或已消费的 step0 packet/root，不自动追加训练，也不把 step0 扩为训练更新。
+
+六窗归档复盘已按 v0.3 完成，组级调权判据未满足。项目级持续授权允许在既有冻结方案和已登记 cohort 范围内继续审核、修复、测试，并在完整准入条件满足时执行新的单次 packet；不得据此重试已消费 packet/root。新研究问题、cohort、范围或预算变更仍须先取得用户明确批准。[逐窗误差复盘报告](verification/omniretarget_w1_d6_window_error_review.md)
+
+共享梯度 step0 真实诊断已完成一次，独立复核为 `attribution_insufficient`；它不支持因素归因，不能外推为训练拟合、泛化或生产资格。该 packet/root 的授权已消费且不得重试；冻结方案规定的更新数仍为 0。持续授权不改变这些限制，也不允许扩大到训练更新。[固定六窗共享梯度诊断预注册草案](plans/omniretarget_w1_d6_shared_gradient_prereg_draft.md) · [I/C 验证记录](verification/omniretarget_w1_d6_shared_gradient_i_c.md) · [准入/监督记录](verification/omniretarget_w1_d6_shared_gradient_admission.md)
 
 学习率对照已按[冻结方案](plans/omniretarget_w1_d1_lr_schedule_diagnostic_plan.md)完成，前 500 步与 A 的共同前缀核验通过，B 在 step1000 四门达标。结论只覆盖固定窗和固定 seed，不代表泛化或生产资格；不自动追加 D6、续训或下一实验。
 
-已有保存量分析、固定六窗拟合和 step0 共享梯度诊断均已按各自冻结范围收口。当前没有待执行或仍有效的一次性真实授权；任何后续真实数值工作都须另立范围、预算、调用矩阵和方案，并取得新的明确授权。历史 D1/D6/F 及共享梯度方案中的调用、验收与状态字段是其对应实验的冻结契约，不构成当前启动指令。
+已有保存量分析、固定六窗拟合和 step0 共享梯度诊断均已按各自冻结范围收口。现行执行规则以[项目开发约定](../AGENTS.md)“自动审核与实验的持续授权”为准：只可在已有冻结方案和已登记 cohort 内工作；新 packet 必须通过 executable、实现闭包、独立复核、全新运行根和累计账本核验，逐 packet/root 单次消费并计入失败成本。累计额度为 GPU 4 小时、端到端墙钟 12 小时、真实 dispatch 25 次、参数/优化器更新 2,000 次及派生工件 25 GiB，并服从方案或阶段更严格上限；历史账本未知或矛盾即停止。该授权不允许创建新研究问题/cohort、扩大范围、改变门槛/分母、重试已消费 packet，或接入生产；零更新方案仍必须保持零更新。历史 D1/D6/F 及共享梯度方案中的调用、验收与状态字段是其对应实验的冻结契约，不构成单独启动指令。
 
 总体边界不变：固定六窗拟合结果为 `fit_insufficient`，step0 因素归因为 `attribution_insufficient`；两者均不证明泛化、完整目标契约、严格碰撞、持续抓握或生产资格。`spike_gate_status="not_evaluated"`、`objective_coverage=partial`、`full_objective_contract_passed=null`、`factor_selected=false`、`auto_execute=false`、`production_integration=false` 与最终交互 `not_ready` 保持。历史失败、负结果和授权消费记录不得重写或据此自动续跑。
 
@@ -99,6 +103,6 @@
 
 ## 文档维护
 
-新方案与实际验证分开记录：方案存在不表示已实施，实验结束不表示质量通过。修改协议需新版本、事前门槛、明确预算/调用/停止条件及新授权；保护旧字节和引用关系后才建立新材料。
+新方案与实际验证分开记录：方案存在不表示已实施，实验结束不表示质量通过。既有冻结方案内的工作按 `AGENTS.md` 持续授权及累计预算、准入和一次性消费门执行；创建新研究范围/cohort、改变冻结协议或超过额度前，须先形成新方案并取得用户明确批准。保护旧字节和引用关系后才建立新材料。
 
 归档批次仅涉及文档导航、归档清单和新方案；v0.2/v0.3/v0.4仅修订方案与当前索引，没有修改实现/配置、旧冻结方案/验证正文、源资源或实验产物，也没有运行pytest或新数值链。
