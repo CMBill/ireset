@@ -876,13 +876,108 @@ def unaffected_invalid_mask(keyframe_violations: Sequence[Mapping[str, Any]],
 def verify_unaffected_pair_digests(influence: Mapping[str, bool],
                                    digest_a: Mapping[str, str],
                                    digest_b: Mapping[str, str]) -> dict[str, Any]:
-    unaffected = sorted(key for key, value in influence.items() if value is False)
-    missing = [key for key in unaffected if key not in digest_a or key not in digest_b]
-    mismatches = [key for key in unaffected if key in digest_a and key in digest_b
+    """Verify the complete digest contract for unaffected collision pairs.
+
+    The digest maps intentionally contain only pairs classified as unaffected;
+    influenced pairs are not required to have equal distances.  Both maps must
+    nevertheless have the exact same key set, and the influence mapping is
+    type-strict so ``0``/``1`` cannot silently change the denominator.
+    """
+    problems: list[str] = []
+    if not isinstance(influence, Mapping) or not influence:
+        return {"unaffected_pair_count": 0, "checked_pairs": [],
+                "missing_pairs": [], "mismatches": [], "extra_pairs": [],
+                "invalid_pairs": [], "problems": ["influence_not_nonempty_mapping"],
+                "passed": False}
+    influence_keys = set(influence)
+    invalid_influence = sorted(
+        str(key) for key, value in influence.items()
+        if not isinstance(key, str) or type(value) is not bool
+    )
+    if invalid_influence:
+        problems.append("influence_mapping_invalid")
+    unaffected = sorted(key for key, value in influence.items()
+                       if isinstance(key, str) and value is False)
+    expected = set(unaffected)
+
+    maps = {"a": digest_a, "b": digest_b}
+    invalid_pairs: list[str] = []
+    map_keys: dict[str, set[str]] = {}
+    for label, digests in maps.items():
+        if not isinstance(digests, Mapping):
+            problems.append(f"digest_{label}_not_mapping")
+            map_keys[label] = set()
+            continue
+        map_keys[label] = set(digests)
+        for key, value in digests.items():
+            if (not isinstance(key, str) or not isinstance(value, str)
+                    or not value):
+                invalid_pairs.append(str(key))
+        if map_keys[label] - expected:
+            problems.append(f"digest_{label}_key_set_drift")
+    missing = sorted((expected - map_keys["a"]) | (expected - map_keys["b"]))
+    extra = sorted((map_keys["a"] | map_keys["b"]) - expected, key=str)
+    if missing:
+        problems.append("digest_missing_unaffected_pair")
+    if extra:
+        problems.append("digest_extra_or_influenced_pair")
+    if invalid_pairs:
+        problems.append("digest_value_invalid")
+    if map_keys["a"] != map_keys["b"]:
+        problems.append("digest_key_sets_disagree")
+    mismatches = [key for key in unaffected
+                  if key in map_keys["a"] and key in map_keys["b"]
                   and digest_a[key] != digest_b[key]]
+    if mismatches:
+        problems.append("digest_value_mismatch")
+    # Keep the legacy, useful per-pair fields while exposing all structural
+    # failures to callers that need a fail-closed completion decision.
     return {"unaffected_pair_count": len(unaffected), "checked_pairs": unaffected,
             "missing_pairs": missing, "mismatches": mismatches,
-            "passed": not missing and not mismatches}
+            "extra_pairs": extra, "invalid_pairs": sorted(set(invalid_pairs)),
+            "influence_keys": sorted(influence_keys) if not invalid_influence else [],
+            "problems": sorted(set(problems)),
+            "passed": not problems}
+
+
+def build_pair_evidence(influence: Mapping[str, bool],
+                        digest_a: Mapping[str, str],
+                        digest_b: Mapping[str, str]) -> dict[str, Any]:
+    """Build the immutable, independently verifiable pair-evidence block."""
+    checked = verify_unaffected_pair_digests(influence, digest_a, digest_b)
+    return {"schema": f"{SCHEMA}_pair_evidence_v1",
+            "influence": {str(k): v for k, v in sorted(influence.items())},
+            "digest_a": dict(sorted(digest_a.items())) if isinstance(digest_a, Mapping) else digest_a,
+            "digest_b": dict(sorted(digest_b.items())) if isinstance(digest_b, Mapping) else digest_b,
+            **checked}
+
+
+def verify_pair_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate a serialized pair-evidence block without trusting its summary."""
+    if not isinstance(evidence, Mapping):
+        return {"passed": False, "problems": ["pair_evidence_not_mapping"]}
+    required = {"schema", "influence", "digest_a", "digest_b",
+                "unaffected_pair_count", "checked_pairs", "missing_pairs",
+                "mismatches", "extra_pairs", "invalid_pairs", "influence_keys",
+                "problems", "passed"}
+    problems = []
+    if evidence.get("schema") != f"{SCHEMA}_pair_evidence_v1":
+        problems.append("pair_evidence_schema_mismatch")
+    if set(evidence) != required:
+        problems.append("pair_evidence_extra_fields")
+    checked = verify_unaffected_pair_digests(
+        evidence.get("influence"), evidence.get("digest_a"), evidence.get("digest_b"))
+    problems.extend(checked["problems"])
+    for name in ("unaffected_pair_count", "checked_pairs", "missing_pairs", "mismatches",
+                 "extra_pairs", "invalid_pairs", "influence_keys"):
+        if name in evidence and evidence[name] != checked[name]:
+            problems.append(f"pair_evidence_{name}_drift")
+    if evidence.get("problems") != checked["problems"]:
+        problems.append("pair_evidence_problems_drift")
+    if evidence.get("passed") is not checked["passed"]:
+        problems.append("pair_evidence_pass_flag_drift")
+    return {**checked, "problems": sorted(set(problems)),
+            "passed": not problems}
 
 
 def theoretical_continuous_upper_bound(reference: np.ndarray,
@@ -998,6 +1093,7 @@ def validate_measurement_matrix(records: Sequence[Mapping[str, Any]]) -> list[st
         return ["measurement_rows_not_sequence"]
     keys = []
     by_key = {}
+    b_rows_with_pair_evidence = []
     for i, row in enumerate(records):
         if not isinstance(row, Mapping):
             problems.append(f"measurement_row_not_mapping:{i}")
@@ -1019,9 +1115,24 @@ def validate_measurement_matrix(records: Sequence[Mapping[str, Any]]) -> list[st
             problems.append(f"measurement_payload_identity_mismatch:{i}")
         if variant == "B" and not isinstance(row.get("replacement_witness"), Mapping):
             problems.append(f"replacement_witness_missing:{i}")
+        if variant == "B" and "pair_evidence" in row:
+            b_rows_with_pair_evidence.append((i, row))
     expected = expected_measurement_keys()
     if set(keys) != expected or len(keys) != len(expected):
         problems.append("measurement_key_multiset_mismatch")
+    # Once a worker emits detail evidence, every B row must carry and pass the
+    # same independently verifiable block.  Legacy synthetic fixtures that do
+    # not exercise detail evidence remain valid and do not opt into this mode.
+    pair_mode = bool(b_rows_with_pair_evidence)
+    if pair_mode:
+        for index, row in enumerate(records):
+            if not isinstance(row, Mapping) or row.get("variant") != "B":
+                continue
+            if "pair_evidence" not in row:
+                problems.append(f"pair_evidence_missing:{index}")
+                continue
+            checked = verify_pair_evidence(row["pair_evidence"])
+            problems.extend(f"pair_evidence:{index}:{p}" for p in checked["problems"])
     for demo in DEMOS:
         for model in MODELS:
             a, b = by_key.get((demo, model, "A")), by_key.get((demo, model, "B"))

@@ -662,6 +662,10 @@ def _measure_unit(payload: dict) -> dict:
             verification, recomputed = measured["verification"], measured["row"]
             problems = list(verification.get("problems", []))
             problems.extend(raw.compare_w1_de_row_metrics(row, recomputed))
+            if detail and recomputed.get("status") == "ok":
+                pair_details = (recomputed.get("penetration") or {}).get("details")
+                problems.extend(raw.verify_w1_de_pair_details(
+                    pair_details, validator, clip.T))
             rec.update(recomputed=recomputed, problems=problems,
                        consistent_with_raw=not problems,
                        numerical_valid=recomputed.get("numerical_valid"),

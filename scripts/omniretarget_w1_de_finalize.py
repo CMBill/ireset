@@ -537,6 +537,22 @@ def _verify_detail(report: dict, reg: dict, raw_report_path: Path | None,
             problems.append(f"{key}:detail_pass_flag_drifted")
         if raw.compare_w1_de_row_metrics(row.get("recomputed", {}), source):
             problems.append(f"{key}:detail_metrics_drifted")
+        if row.get("status") == "ok":
+            try:
+                if clip_loader is None:
+                    problems.append(f"{key}:pair_details_validator_unavailable")
+                else:
+                    clip, _manifest_row = _demo_clip(row.get("demo"))
+                    from ireset.repair.validation import IndependentValidator, ValidationConfig
+                    validator = IndependentValidator(
+                        cfg=ValidationConfig(**reg["evaluation"]["validation_config"]))
+                    details = (row.get("recomputed") or {}).get("penetration", {}).get("details")
+                    problems.extend(f"{key}:{p}" for p in raw.verify_w1_de_pair_details(
+                        details, validator, clip.T))
+            except TimeoutError:
+                raise
+            except (Exception, SystemExit) as exc:
+                problems.append(f"{key}:pair_details_invalid:{type(exc).__name__}:{exc}")
         required = ("reference",) if row.get("status") == "numerical_rejected" else ("curves", "reference")
         for field in required:
             rec = row.get(field)

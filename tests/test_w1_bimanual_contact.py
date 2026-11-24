@@ -168,6 +168,46 @@ def test_unaffected_pair_digests_are_required_and_bitwise_bound():
     assert result["mismatches"] == ["robot_ground:foot|ground"]
 
 
+@pytest.mark.parametrize("mutation", ["missing", "extra", "influence_type", "bad_digest"])
+def test_unaffected_pair_digest_schema_is_fail_closed(mutation):
+    influence = {"robot_ground:foot|ground": False, "self:arm|torso": True}
+    a = {"robot_ground:foot|ground": "a"}
+    b = {"robot_ground:foot|ground": "a"}
+    if mutation == "missing":
+        b = {}
+    elif mutation == "extra":
+        b["self:arm|torso"] = "a"
+    elif mutation == "influence_type":
+        influence["robot_ground:foot|ground"] = 0
+    else:
+        b["robot_ground:foot|ground"] = None
+    assert bc.verify_unaffected_pair_digests(influence, a, b)["passed"] is False
+
+
+def test_pair_evidence_rechecks_summary_and_rejects_extra_fields():
+    evidence = bc.build_pair_evidence(
+        {"robot_ground:foot|ground": False},
+        {"robot_ground:foot|ground": "a"},
+        {"robot_ground:foot|ground": "a"},
+    )
+    assert bc.verify_pair_evidence(evidence)["passed"] is True
+    evidence["extra"] = True
+    assert bc.verify_pair_evidence(evidence)["passed"] is False
+
+
+def test_pair_evidence_mode_requires_every_counterfactual_row():
+    records = _records()
+    evidence = bc.build_pair_evidence(
+        {"robot_ground:foot|ground": False},
+        {"robot_ground:foot|ground": "a"},
+        {"robot_ground:foot|ground": "a"},
+    )
+    b_rows = [row for row in records if row["variant"] == "B"]
+    b_rows[0]["pair_evidence"] = evidence
+    assert any("pair_evidence_missing" in item
+               for item in bc.validate_measurement_matrix(records))
+
+
 def test_product_loader_and_counterfactual_replace_only_locked_arm_joints(tmp_path: Path):
     from ireset.embodied.g1_spec import JOINT_NAMES
 

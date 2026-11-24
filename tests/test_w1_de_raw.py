@@ -242,7 +242,21 @@ def test_product_verification_binds_target_bytes_and_rejects_tampering(tmp_path)
                                                                  project_root=tmp_path)["problems"]
     row["product"]["sha256"] = _sha(path)  # honest rehash cannot fix foreign task input
     assert "product_condition_binding" in raw.verify_w1_de_product(path, row, reg, clip.condition,
-                                                                    project_root=tmp_path)["problems"]
+                                                                     project_root=tmp_path)["problems"]
+
+
+def test_raw_metric_comparison_excludes_detail_only_pair_evidence():
+    recorded = {"penetration": {"max_m": 0.0,
+                                 "keyframe_violation_ratio": 0.0,
+                                 "keyframe_violation_frames": []},
+                "robot_strict": {"penetration_details": {}}}
+    recomputed = copy.deepcopy(recorded)
+    recomputed["penetration"]["details"] = {
+        "by_kind": {}, "keyframe_pair_distance_sha256": {}, "keyframe_violations": []}
+    recomputed["robot_strict"]["penetration_details"] = {
+        "by_kind": {"self": {"max_adaptive_m": 0.0,
+                               "worst_pair": None, "worst_state": None}}}
+    assert raw.compare_w1_de_row_metrics(recorded, recomputed) == []
 
 
 @pytest.mark.parametrize("windows", [False, True])

@@ -890,17 +890,20 @@ def _w1_de_report_metrics(report) -> dict:
     failed = sorted(k for k, v in checks.items() if not v["passed"])
     first = [v["first_failure_frame"] for v in checks.values()
              if not v["passed"] and v["first_failure_frame"] is not None]
-    return {"status": report.status,
-            "passed": bool(report.passed and report.status == "passed" and checks
+    result = {"status": report.status,
+             "passed": bool(report.passed and report.status == "passed" and checks
                            and not failed and all(_w1_de_finite(v["worst"])
                                                   and _w1_de_finite(v["limit"])
                                                   for v in checks.values())),
             "failed_checks": failed, "checks": checks,
             "max_check_interval_m": _w1_de_json(report.max_check_interval_m),
             "subdivision_capped": bool(report.subdivision_capped),
-            "first_failure_frame": min(first) if first else None,
-            "penetration_details": _w1_de_json(getattr(report, "penetration_details", {})),
-            "excluded_pair_kinds": list(W1_DE_EXCLUDE)}
+             "first_failure_frame": min(first) if first else None,
+             "excluded_pair_kinds": list(W1_DE_EXCLUDE)}
+    pair_details = _w1_de_json(getattr(report, "penetration_details", {}))
+    if pair_details:
+        result["penetration_details"] = pair_details
+    return result
 
 
 def _w1_de_unmeasured(reference: dict, reason: str, report=None) -> dict:
@@ -1046,18 +1049,21 @@ def w1_de_row_metrics(demo, scene, cond, teacher_scene, teacher_kpts_w,
     series["certified_overlap_r"] = cert["r"] & mr
     series["both_reference_mask"] = both_ref
     series["both_certified_overlap"] = cert["l"] & cert["r"] & both_ref
+    penetration = {"max_m": _w1_de_json(pen_check.worst) if pen_check else None,
+                   "keyframe_violation_ratio": float((pen_valid > PENETRATION_TOL_M).mean()),
+                   "keyframe_violation_frames": np.flatnonzero(
+                       pen_valid > PENETRATION_TOL_M).tolist(),
+                   "protocol": "validator_adaptive_slerp (ratio: keyframes only)"}
+    pair_details = _w1_de_json(getattr(rep, "penetration_details", {}))
+    if pair_details:
+        penetration["details"] = pair_details
     return {**reference,
             "fitting": {"root_rmse_m": float(np.sqrt(((scene[:, :3] - teacher_scene[:, :3]) ** 2).sum(1).mean())),
                         "root_geodesic_deg": float(geodesic_deg(scene[:, 3:7], teacher_scene[:, 3:7]).mean()),
                         "joint_mae_rad": float(np.abs(scene[:, 7:36] - teacher_scene[:, 7:36]).mean()),
                         "teacher_fit_fk_mpjpe_box_m": float(fit_per_frame.mean())},
             "task": task, "robot_strict": strict,
-            "penetration": {"max_m": _w1_de_json(pen_check.worst) if pen_check else None,
-                            "keyframe_violation_ratio": float((pen_valid > PENETRATION_TOL_M).mean()),
-                            "keyframe_violation_frames": np.flatnonzero(
-                                pen_valid > PENETRATION_TOL_M).tolist(),
-                            "details": _w1_de_json(getattr(rep, "penetration_details", {})),
-                            "protocol": "validator_adaptive_slerp (ratio: keyframes only)"},
+            "penetration": penetration,
             "box_ground": box_ground, "feet": feet, "hands": hands, "both": both,
             "contact_f1": f1, "measurements_status": "measured", "measurement_gaps": gaps,
             "robot_strict_pass": strict["passed"], "task_gate_pass": task["gate_pass"],
@@ -1464,6 +1470,20 @@ def compare_w1_de_row_metrics(recorded: dict, recomputed: dict, *,
               "reference_intervals", "ref_frames", "ref_grasp_frames", "ref_support_frames",
               "both_reference", "fitting", "task", "robot_strict", "penetration", "box_ground",
               "feet", "hands", "both", "contact_f1", "stitch", "measurement_gaps")
+    def strip_pair_details(value, path=()):
+        if isinstance(value, dict):
+            return {key: strip_pair_details(item, path + (key,))
+                    for key, item in value.items()
+                    if path + (key,) not in (("penetration", "details"),
+                                             ("robot_strict", "penetration_details"))}
+        if isinstance(value, list):
+            return [strip_pair_details(item, path) for item in value]
+        return value
+
+    # Pair-level collision evidence is detail-only.  It is checked by the
+    # detail worker/finalizer separately and must not change raw metric parity.
+    recorded = strip_pair_details(recorded)
+    recomputed = strip_pair_details(recomputed)
     problems = []
     def compare(a, b, path):
         if isinstance(b, dict):
@@ -1492,6 +1512,64 @@ def compare_w1_de_row_metrics(recorded: dict, recomputed: dict, *,
                 problems.append(f"{name}:missing")
         else:
             compare(recorded[name], recomputed[name], name)
+    return sorted(set(problems))
+
+
+def verify_w1_de_pair_details(details: object, validator, T: int) -> list[str]:
+    """Validate detail-only collision-pair evidence independently of metrics."""
+    if not isinstance(details, dict):
+        return ["pair_details_missing_or_malformed"]
+    if validator is None or not hasattr(validator, "pairs") or not hasattr(validator, "model"):
+        return ["pair_details_validator_unavailable"]
+    expected = {}
+    import mujoco
+    for ga, gb, kind in validator.pairs.all_pairs:
+        if kind in W1_DE_EXCLUDE:
+            continue
+        na = mujoco.mj_id2name(validator.model, mujoco.mjtObj.mjOBJ_GEOM, ga) or str(ga)
+        nb = mujoco.mj_id2name(validator.model, mujoco.mjtObj.mjOBJ_GEOM, gb) or str(gb)
+        expected[f"{kind}:{na}|{nb}"] = kind
+    problems = []
+    if set(details) != {"by_kind", "keyframe_pair_distance_sha256", "keyframe_violations"}:
+        problems.append("pair_details_schema_or_key_set_drift")
+    by_kind = details.get("by_kind")
+    hashes = details.get("keyframe_pair_distance_sha256")
+    violations = details.get("keyframe_violations")
+    if not isinstance(by_kind, dict) or set(by_kind) != set(set(expected.values())):
+        problems.append("pair_details_by_kind_mismatch")
+    if not isinstance(hashes, dict) or set(hashes) != set(expected):
+        problems.append("pair_details_digest_key_set_mismatch")
+    elif any(not isinstance(value, str) or len(value) != 64
+             or any(char not in "0123456789abcdef" for char in value)
+             for value in hashes.values()):
+        problems.append("pair_details_digest_invalid")
+    if not isinstance(violations, list):
+        problems.append("pair_details_violations_not_list")
+    else:
+        for index, item in enumerate(violations):
+            if not isinstance(item, dict):
+                problems.append(f"pair_details_violation_not_mapping:{index}")
+                continue
+            frame, pair, kind, depth = (item.get("frame"), item.get("pair"),
+                                        item.get("kind"), item.get("penetration_m"))
+            if (type(frame) is not int or not 0 <= frame < T
+                    or pair not in expected or kind != expected.get(pair)
+                    or isinstance(depth, bool) or not isinstance(depth, (int, float))
+                    or not math.isfinite(depth) or depth <= PENETRATION_TOL_M):
+                problems.append(f"pair_details_violation_invalid:{index}")
+    if isinstance(by_kind, dict):
+        for kind, item in by_kind.items():
+            if not isinstance(item, dict) or set(item) != {"max_adaptive_m", "worst_pair", "worst_state"}:
+                problems.append(f"pair_details_family_invalid:{kind}")
+                continue
+            worst_pair = item["worst_pair"]
+            if (not _w1_de_finite(item["max_adaptive_m"]) or item["max_adaptive_m"] < 0
+                    or (worst_pair is not None and worst_pair not in expected)
+                    or (worst_pair is not None
+                        and expected.get(worst_pair) != kind)
+                    or (item["worst_state"] is not None
+                        and not isinstance(item["worst_state"], str))):
+                problems.append(f"pair_details_family_value_invalid:{kind}")
     return sorted(set(problems))
 
 
